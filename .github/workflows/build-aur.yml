@@ -15,31 +15,42 @@ jobs:
       - name: Instalar herramientas de desensamblado y empaquetado
         run: |
           sudo apt-get update
-          sudo apt-get install -y binutils binutils-mingw-w64 p7zip-full python3-pip zstd
+          sudo apt-get install -y binutils binutils-mingw-w64 p7zip-full python3-pip zstd wget gnupg
           pip install lief pefile
 
       - name: Descargar última build de Opera GX (Windows) y Opera Base (Linux)
         run: |
           mkdir -p work/win work/linux
-          # Descarga del instalador offline de Opera GX Windows (64-bit)
-          curl -L "https://opera.com" -o work/opera_gx_win.exe
+
+          # 1. Descarga del instalador offline de Opera GX Windows (64-bit)
+          LATEST_GX=$(curl -sL https://opera.com | grep -oE '[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+' | sort -V | tail -n 1)
+          echo "Descargando Opera GX v${LATEST_GX} para Windows..."
+          curl -fL "https://opera.com{LATEST_GX}/win/Opera_GX_${LATEST_GX}_Setup_x64.exe" -o work/opera_gx_win.exe
           7z x work/opera_gx_win.exe -owork/win -y
           # Si viene comprimido en un sub-archivo interno, lo extrae
           find work/win -name "*.7z" -exec 7z x {} -owork/win/extracted -y \;
 
-          # Descarga del paquete oficial de Opera Linux (.deb)
-          curl -L "https://opera.com" -o work/opera_linux.deb
-          dpkg-deb -x work/opera_linux.deb work/linux
+          # 2. Descarga del paquete oficial de Opera Linux (.deb) vía repositorio APT
+          wget -qO- https://opera.com | gpg --dearmor | sudo tee /usr/share/keyrings/opera-browser.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/opera-browser.gpg] https://opera.com stable non-free" | sudo tee /etc/apt/sources.list.d/opera-stable.list
+          sudo apt-get update
+          apt-get download opera-stable
+          dpkg-deb -x opera-stable_*.deb work/linux
 
       - name: Volcar binarios a Ensamblador (Intel Syntax)
         run: |
           WIN_DLL=$(find work/win -name "opera.dll" | head -n 1)
           LINUX_BIN=$(find work/linux -path "*/opera/opera" -type f | head -n 1)
 
-          echo "Volcando Windows DLL a ensamblador..."
+          if [ -z "$WIN_DLL" ] || [ -z "$LINUX_BIN" ]; then
+            echo "Error: No se encontró opera.dll o el binario de Linux."
+            exit 1
+          fi
+
+          echo "Volcando Windows DLL ($WIN_DLL) a ensamblador..."
           x86_64-w64-mingw32-objdump -d -M intel --no-show-raw-insn "$WIN_DLL" > work/windows.asm
 
-          echo "Volcando Linux ELF a ensamblador..."
+          echo "Volcando Linux ELF ($LINUX_BIN) a ensamblador..."
           objdump -d -M intel --no-show-raw-insn "$LINUX_BIN" > work/linux.asm
 
       - name: Ejecutar Motor de Diffing ASM y Parcheo (Python)
