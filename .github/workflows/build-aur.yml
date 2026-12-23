@@ -1,0 +1,70 @@
+name: Opera GX Auto-Porter & AUR Builder
+
+on:
+  workflow_dispatch: # Permite lanzarlo manualmente con un botón
+  schedule:
+    - cron: '0 4 * * 1' # Se ejecuta automáticamente cada lunes a las 4:00 AM
+
+jobs:
+  port-and-package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar herramientas de desensamblado y empaquetado
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils binutils-mingw-w64 p7zip-full python3-pip zstd
+          pip install lief pefile
+
+      - name: Descargar última build de Opera GX (Windows) y Opera Base (Linux)
+        run: |
+          mkdir -p work/win work/linux
+          # Descarga del instalador offline de Opera GX Windows (64-bit)
+          curl -L "https://opera.com" -o work/opera_gx_win.exe
+          7z x work/opera_gx_win.exe -owork/win -y
+          # Si viene comprimido en un sub-archivo interno, lo extrae
+          find work/win -name "*.7z" -exec 7z x {} -owork/win/extracted -y \;
+
+          # Descarga del paquete oficial de Opera Linux (.deb)
+          curl -L "https://opera.com" -o work/opera_linux.deb
+          dpkg-deb -x work/opera_linux.deb work/linux
+
+      - name: Volcar binarios a Ensamblador (Intel Syntax)
+        run: |
+          WIN_DLL=$(find work/win -name "opera.dll" | head -n 1)
+          LINUX_BIN=$(find work/linux -path "*/opera/opera" -type f | head -n 1)
+
+          echo "Volcando Windows DLL a ensamblador..."
+          x86_64-w64-mingw32-objdump -d -M intel --no-show-raw-insn "$WIN_DLL" > work/windows.asm
+
+          echo "Volcando Linux ELF a ensamblador..."
+          objdump -d -M intel --no-show-raw-insn "$LINUX_BIN" > work/linux.asm
+
+      - name: Ejecutar Motor de Diffing ASM y Parcheo (Python)
+        run: |
+          python3 scripts/asm_porter.py \
+            --win-asm work/windows.asm \
+            --linux-asm work/linux.asm \
+            --win-dir work/win \
+            --linux-dir work/linux \
+            --out-dir dist/opera-gx-linux
+
+      - name: Empaquetar release y generar PKGBUILD para AUR
+        run: |
+          tar --zstd -cf opera-gx-linux-bin.tar.zst -C dist opera-gx-linux
+          SHA256=$(sha256sum opera-gx-linux-bin.tar.zst | awk '{print $1}')
+          VER=$(date +%Y.%m.%d)
+          
+          sed -e "s/{{VERSION}}/$VER/g" \
+              -e "s/{{SHA256}}/$SHA256/g" \
+              PKGBUILD.template > PKGBUILD
+
+      - name: Subir artefactos (Binario parcheado + PKGBUILD)
+        uses: actions/upload-artifact@v4
+        with:
+          name: opera-gx-aur-release
+          path: |
+            opera-gx-linux-bin.tar.zst
+            PKGBUILD
